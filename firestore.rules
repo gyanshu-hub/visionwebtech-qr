@@ -1,0 +1,85 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidQrId(qrId) {
+      return qrId.matches('^VWT-[A-Z0-9]{6,12}$');
+    }
+
+    function isValidDestinationUrl(url) {
+      return url == '' || url.matches('^https?://.+');
+    }
+
+    function isValidStatus(status) {
+      return status in ['UNASSIGNED', 'ASSIGNED', 'DELETED'];
+    }
+
+    // Private user profile
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+
+      // Private user QR records
+      match /qrs/{qrId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && isValidQrId(qrId)
+          && request.resource.data.qrId == qrId
+          && request.resource.data.ownerUid == uid
+          && isValidStatus(request.resource.data.status)
+          && isValidDestinationUrl(request.resource.data.destinationUrl);
+        allow update: if isOwner(uid)
+          && request.resource.data.qrId == resource.data.qrId
+          && request.resource.data.ownerUid == uid
+          && isValidStatus(request.resource.data.status)
+          && isValidDestinationUrl(request.resource.data.destinationUrl);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Minimal public lookup collection for /r/{qrId} redirects (Spark-compatible)
+    // Contains ONLY: qrId, ownerUid, status, destinationType, destinationUrl, updatedAt
+    // Never contains email, name, or private user data.
+    match /public_qrs/{qrId} {
+      // Allow single-document get for public redirect resolution; deny list/collection queries
+      allow get: if isValidQrId(qrId);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidQrId(qrId)
+        && request.resource.data.qrId == qrId
+        && request.resource.data.ownerUid == request.auth.uid
+        && isValidStatus(request.resource.data.status)
+        && isValidDestinationUrl(request.resource.data.destinationUrl)
+        && request.resource.data.keys().hasOnly([
+          'qrId', 'ownerUid', 'status', 'destinationType', 'destinationUrl', 'updatedAt'
+        ]);
+
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.qrId == resource.data.qrId
+        && isValidStatus(request.resource.data.status)
+        && isValidDestinationUrl(request.resource.data.destinationUrl)
+        && request.resource.data.keys().hasOnly([
+          'qrId', 'ownerUid', 'status', 'destinationType', 'destinationUrl', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // Deny all other access
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
